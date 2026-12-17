@@ -145,12 +145,14 @@ public fun KIDCoreProvider(
 ) {
     val context = LocalContext.current.applicationContext
     val scope = rememberCoroutineScope()
+    val locale by rememberUpdatedState(localization?.locale)
     val core = remember {
         val options = ClientOptions(
             publishableKey = publishableKey,
             baseUrl = baseUrl,
             appId = context.packageName,
             readImage = { uri -> readAppImage(context, uri) },
+            locale = { locale },
         )
         val client = createClient(options)
         KIDCoreContext(client, publishableKey, appearance, localization, declare, scope).also { it.start() }

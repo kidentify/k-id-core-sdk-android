@@ -268,7 +268,7 @@ internal data class CheckAgeGateRequest(
 )
 
 @Serializable
-internal data class SendEmailRequest(val challengeId: String, val email: String? = null)
+internal data class SendEmailRequest(val challengeId: String, val email: String? = null, val locale: String? = null)
 
 @Serializable
 internal data class InviteParentRequest(val sessionId: String, val parentEmail: String, val playerName: String? = null)

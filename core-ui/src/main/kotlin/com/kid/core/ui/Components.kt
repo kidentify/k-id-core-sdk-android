@@ -290,7 +290,7 @@ internal fun ChallengeEmailForm(
                     busy = false
                 }
             })
-            error?.let { KIDElement(a, ElementName.DANGER) { KIDText(it) } }
+            error?.let { KIDAlert(a, it) }
         }
     }
 }

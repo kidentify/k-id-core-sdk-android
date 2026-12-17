@@ -10,7 +10,12 @@ public enum class SettingsChallengeStatus(public val rawValue: String) {
     IDLE("idle"),
     SENDING("sending"),
     PENDING("pending"),
+
+    /** The ask could not be sent; nothing reached the grownup or the age check. */
     ERROR("error"),
+
+    /** The sent challenge failed or expired, or it passed with asked permissions still off. */
+    FAIL("fail"),
 }
 
 /** The in-flight ask to the player's grownup, and the permissions it asks for. */
@@ -100,12 +105,13 @@ public class SettingsController @KIDInternalApi constructor(
         get() = mutableState.value
         set(value) {
             mutableState.value = value
+            clearFailuresOnceEnabled()
         }
 
     private fun challengeState(): SettingsChallengeState {
         local?.let { return it }
         val ask = asks.get(initial.sessionId) ?: return SettingsChallengeState(SettingsChallengeStatus.IDLE)
-        val status = if (ask.status == PendingAsk.Status.PENDING) SettingsChallengeStatus.PENDING else SettingsChallengeStatus.ERROR
+        val status = if (ask.status == PendingAsk.Status.PENDING) SettingsChallengeStatus.PENDING else SettingsChallengeStatus.FAIL
         return SettingsChallengeState(status, ask.permissions, ask.challengeId, ask.challengeKind)
     }
 
@@ -124,6 +130,16 @@ public class SettingsController @KIDInternalApi constructor(
         session?.takeIf { it != prev }?.let { sessions?.publish(it) }
     }
 
+    // A failure is superseded once all its permissions are on, so it doesn't return if they go off again.
+    private fun clearFailuresOnceEnabled() {
+        val session = current.session ?: return
+        val enabled = session.permissions.filter { it.enabled }.map { it.permissionName }.toSet()
+        fun allOn(names: List<PermissionName>) = names.isNotEmpty() && names.all { it in enabled }
+        local?.let { if (it.status == SettingsChallengeStatus.ERROR && allOn(it.permissions)) setLocal(null) }
+        val ask = asks.get(initial.sessionId) ?: return
+        if (ask.status == PendingAsk.Status.FAIL && allOn(ask.permissions)) asks.clear(initial.sessionId)
+    }
+
     private fun adoptSession(session: Session) {
         if (session == current.session || session.sessionId != initial.sessionId) return
         etag = null
@@ -136,22 +152,22 @@ public class SettingsController @KIDInternalApi constructor(
         sessions?.current(initial.sessionId)?.let(::adoptSession)
     }
 
-    private suspend fun loadSession(): Boolean {
+    private suspend fun loadSession(): SessionReread? {
         try {
             val read = client.sessionGet(initial.sessionId, etag)
-            if (read.notModified) return true
+            if (read.notModified) return current.session?.let(SessionReread::Read)
             if (read.session == null) {
                 current = current.copy(error = read.notFound ?: toKIDError(null))
-                return true
+                return SessionReread.Gone
             }
             etag = read.etag
             commitSession(read.session)
-            return true
+            return SessionReread.Read(read.session)
         } catch (error: Exception) {
             rethrowCancellation(error)
             log(LogLevel.ERROR, "could not load the session $error")
             current = current.copy(error = toKIDError(error))
-            return false
+            return null
         }
     }
 

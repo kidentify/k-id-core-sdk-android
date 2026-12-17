@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1
+
+- **Breaking:** `SettingsChallengeStatus` has a new `FAIL` value for a sent request that failed, expired, wasn't approved, or passed with an asked permission still off. `ERROR` now only means the request couldn't be sent.
+- `KIDSettings` shows why a request failed, such as "We could not verify your age.", in every locale and to TalkBack. The new strings fall back to English in `KIDStrings` when an override doesn't set them.
+- Emails from k-ID, and the k-ID pages they link to, use the locale passed in `localization`.
+- Updated Google Play Age Signals from 0.0.4 to 0.0.6. A device Play reports as unsupported gets the age gate, as with any other Age Signals error.
+- The Key Attestation warning says to register the app's signing certificate in Kai, and no longer says a release build is needed.
+- Added PERMISSIONS.md, listing each permission's ID, name and parent-facing description.
+
 ## 1.0.0
 
 First public release.

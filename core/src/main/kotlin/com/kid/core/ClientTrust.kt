@@ -274,11 +274,7 @@ internal class ClientTrust(
         val minted = runCatching { json.decodeFromString<ClientToken>(attested.body.decodeToString()) }.getOrNull()
             ?: return null
         if (attestation != null && minted.trustLevel != TrustLevel.VERIFIED) {
-            log(
-                LogLevel.WARN,
-                "Key Attestation failed. It needs a release build signed with a certificate registered in Kai, on a " +
-                    "device with a locked bootloader; use a test key while developing.",
-            )
+            log(LogLevel.WARN, "Key Attestation failed. Register the app's signing certificate in Kai.")
         }
         return Token(minted.clientToken, minted.expiresAt, minted.trustLevel)
     }

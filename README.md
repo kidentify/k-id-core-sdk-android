@@ -4,6 +4,9 @@ The k-ID SDK for Android apps. It adds an age gate with parental consent, adult 
 where players manage their permissions, as Jetpack Compose views, composable pieces, or state for your own UI. The web
 SDK (`@k-id/core-react`) and the iOS SDK share its surface, names, and behavior.
 
+Set it up with the [Android guide](https://docs.k-id.com/kai/android) on docs.k-id.com, and see the [Kai
+overview](https://docs.k-id.com/kai/overview) for how Kai works.
+
 ## Requirements
 
 Android 12 (API 31) or later. Kotlin 2.1 or later and Jetpack Compose. Compile against API 36.
@@ -14,7 +17,7 @@ The SDK is on Maven Central. With `mavenCentral()` in your repositories, add the
 
 ```kotlin
 dependencies {
-    implementation("com.k-id:core-ui:1.0.0")
+    implementation("com.k-id:core-ui:1.0.1")
 }
 ```
 
@@ -211,6 +214,8 @@ KIDCoreProvider(publishableKey = "kgp_test_...", baseUrl = fapiUrl, localization
 }
 ```
 
+The locale also sets the language of the emails k-ID sends to the player or a parent, and of the k-ID page their link opens.
+
 `getKIDLocalization(Locale.getDefault().toLanguageTag())` picks the locale for the player's language, falling back to
 English. `KID_LOCALES` lists the supported locales. An Arabic locale lays the views out right to left.
 
@@ -252,7 +257,9 @@ stands in for the age step and the player never sees it. Play answers with your 
 on the Age signals page in Play Console, or with its default ranges. It answers only for an app installed from Google
 Play, or sideloaded on a device signed in as a license tester, and only where Play offers age signals. Without a range,
 or when the player declines, the gate asks for their age as usual. It is asked only from an app Key Attestation has
-verified (a live key), or from any app on a test key, and never when you pass `age`.
+verified (a live key), or from any app on a test key, and never when you pass `age`. The gate also asks for the age
+after an error, on an unsupported device, or on `VERIFICATION_REQUIRED`, which means Play has not verified the player's
+age in a region where sharing it is mandatory. Your app is not told which one happened.
 
 ## Declare (test keys)
 
@@ -275,7 +282,8 @@ KIDDeclare(
 to keep what k-ID already has, pass `DeclareField.Clear` to clear it, or `DeclareField.Set(value)` to set it.
 
 - `permissions` - required. Each `name` is a `PermissionName`, and `PermissionName.allCases` lists the catalog. An
-  unknown name is rejected, and the call fails naming it.
+  unknown name is rejected, and the call fails naming it. The full catalog of names, labels, and descriptions is in
+  [`PERMISSIONS.md`](./PERMISSIONS.md).
 - `privacyPolicyUrl` / `termsOfServiceUrl` - optional http(s) URLs. `Clear` resets one to k-ID's default link.
 - `iconUrl` - optional app icon, a PNG or JPEG up to 5MB. A public https link is sent for k-ID to fetch; an image in
   the app (an asset as `file:///android_asset/...`, an `android.resource://` or `content://` URI, or a file path) is

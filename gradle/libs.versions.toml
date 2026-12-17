@@ -5,7 +5,7 @@ coroutines = "1.10.2"
 serialization = "1.9.0"
 compose-bom = "2025.09.00"
 junit = "4.13.2"
-age-signals = "0.0.4"
+age-signals = "0.0.6"
 dokka = "2.3.0-Beta"
 maven-publish = "0.35.0"
 

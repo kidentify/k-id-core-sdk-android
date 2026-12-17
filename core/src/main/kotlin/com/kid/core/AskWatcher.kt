@@ -6,7 +6,7 @@ import java.time.Instant
 private const val MIN_POLL_INTERVAL_MS = 30_000
 private const val MAX_POLL_BACKOFF_MS = 300_000
 
-/** A grownup ask that was emailed and is waiting on an answer; [Status.ERROR] once it failed or expired. */
+/** A grownup ask that was emailed and is waiting on an answer; [Status.FAIL] once it failed or expired. */
 @KIDInternalApi
 public data class PendingAsk(
     val status: Status,
@@ -14,7 +14,7 @@ public data class PendingAsk(
     val permissions: List<PermissionName>,
     val challengeKind: KIDChallengeKind? = null,
 ) {
-    public enum class Status { PENDING, ERROR }
+    public enum class Status { PENDING, FAIL }
 }
 
 /** The kind of a settings challenge, from its server type; null while the type is unknown. */
@@ -23,6 +23,14 @@ internal fun settingsChallengeKindOf(type: String?): KIDChallengeKind? = when {
     type == "CHALLENGE_SESSION_UPGRADE_BY_AGE_ASSURANCE" -> KIDChallengeKind.AGE_ASSURANCE
     type == "CHALLENGE_SESSION_UPGRADE" || type.contains("PARENTAL_CONSENT") -> KIDChallengeKind.PARENTAL_CONSENT
     else -> null
+}
+
+/** A re-read of the session: the session [Read], [Gone] once k-ID no longer has it; null when the read failed. */
+@KIDInternalApi
+public sealed interface SessionReread {
+    public data class Read(val session: Session) : SessionReread
+
+    public data object Gone : SessionReread
 }
 
 /**
@@ -51,7 +59,7 @@ public class AskWatcher(
     private var started = false
     private val asks = mutableMapOf<String, PendingAsk>()
     private val polling = mutableMapOf<String, Polling>()
-    private val rereads = mutableMapOf<String, Pair<Any, suspend () -> Boolean>>()
+    private val rereads = mutableMapOf<String, Pair<Any, suspend () -> SessionReread?>>()
     private val listeners = mutableMapOf<Any, () -> Unit>()
     private val streams = mutableMapOf<String, ChallengeWatch>()
     private val streamed = mutableMapOf<String, String>()
@@ -104,9 +112,9 @@ public class AskWatcher(
 
     /**
      * While attached, a granted ask is re-read through [reread], so a mounted settings screen keeps its own read.
-     * [reread] returns false when the read failed, to be retried.
+     * A failed re-read is retried; a gone session clears the ask.
      */
-    public fun attach(sessionId: String, reread: suspend () -> Boolean): Any {
+    public fun attach(sessionId: String, reread: suspend () -> SessionReread?): Any {
         val token = Any()
         rereads[sessionId] = token to reread
         return token
@@ -177,31 +185,44 @@ public class AskWatcher(
         }
     }
 
-    private suspend fun reread(sessionId: String): Boolean {
+    private suspend fun reread(sessionId: String): SessionReread? {
         val attached = rereads[sessionId]
         if (attached != null) return attached.second()
         return try {
-            client.sessionGet(sessionId, null).session?.let { sessions?.publish(it) }
-            true
+            val session = client.sessionGet(sessionId, null).session ?: return SessionReread.Gone
+            sessions?.publish(session)
+            SessionReread.Read(session)
         } catch (error: Exception) {
             rethrowCancellation(error)
             log(LogLevel.ERROR, "could not load the session $error")
-            false
+            null
         }
     }
 
     // The grant only counts once the granted session reached the store, so a failed read is retried, not dropped.
+    // A PASS can still leave asked permissions off (the grownup switched them off); those settle as a failure.
     private suspend fun finishGranted(sessionId: String, challengeId: String, p: Polling) {
         p.granted = true
         val read = reread(sessionId)
         if (!isCurrent(sessionId, challengeId)) return
-        if (!read) {
+        if (read == null) {
             p.backoff = minOf(p.backoff * 2, MAX_POLL_BACKOFF_MS)
             schedule(sessionId, p.backoff)
             return
         }
         p.granted = false
-        asks.remove(sessionId)
+        if (read !is SessionReread.Read) {
+            asks.remove(sessionId)
+            emit()
+            return
+        }
+        val enabled = read.session.permissions.filter { it.enabled }.map { it.permissionName }.toSet()
+        val stillOff = asks[sessionId]?.permissions?.filter { it !in enabled }.orEmpty()
+        if (stillOff.isNotEmpty()) {
+            asks[sessionId]?.let { asks[sessionId] = it.copy(status = PendingAsk.Status.FAIL, permissions = stillOff) }
+        } else {
+            asks.remove(sessionId)
+        }
         emit()
     }
 
@@ -242,7 +263,7 @@ public class AskWatcher(
         }
         val expiresAt = status.expiresAt
         if (status.status == "FAIL" || (expiresAt != null && now() > expiresAt)) {
-            asks[sessionId]?.let { asks[sessionId] = it.copy(status = PendingAsk.Status.ERROR) }
+            asks[sessionId]?.let { asks[sessionId] = it.copy(status = PendingAsk.Status.FAIL) }
             emit()
             return false
         }

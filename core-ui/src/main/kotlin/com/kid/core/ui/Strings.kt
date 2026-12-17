@@ -58,6 +58,10 @@ public data class KIDStrings(
         /** Shown in place of [waiting] while the player's own age check is out. */
         val verifying: String,
         val error: String,
+        /** Shown on a Verify age row once its age check failed. */
+        val ageCheckFailed: String = "We could not verify your age.",
+        /** Shown on the grownup form once the grownup's ask failed or left the asked permissions off. */
+        val grownupDeclined: String = "Your grownup did not approve this request.",
     )
 
     internal fun permissionName(name: String): String = permissions[name]?.name ?: name
@@ -113,6 +117,8 @@ public data class KIDLocalization(
         val waiting: String? = null,
         val error: String? = null,
         val verifying: String? = null,
+        val ageCheckFailed: String? = null,
+        val grownupDeclined: String? = null,
     )
 
     @Serializable
@@ -186,6 +192,8 @@ internal fun mergeStrings(overrides: KIDLocalization?): KIDStrings {
             waiting = t.waiting ?: s.settings.waiting,
             verifying = t.verifying ?: s.settings.verifying,
             error = t.error ?: s.settings.error,
+            ageCheckFailed = t.ageCheckFailed ?: s.settings.ageCheckFailed,
+            grownupDeclined = t.grownupDeclined ?: s.settings.grownupDeclined,
         ),
         subdivisions = s.subdivisions + (overrides.subdivisions ?: emptyMap()),
         permissions = s.permissions + (overrides.permissions ?: emptyMap()).map { (name, copy) ->

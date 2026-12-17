@@ -129,6 +129,8 @@ public class ClientOptions(
     public val log: KIDLog? = null,
     /** Reads an image in the app (an asset, a resource, a content or file URI) for the declared icon. */
     public val readImage: (suspend (URI) -> ByteArray)? = null,
+    /** The locale of the localization the player sees, which their emails and the pages they open follow. */
+    public val locale: () -> String? = { null },
 )
 
 @KIDInternalApi
@@ -235,6 +237,7 @@ internal class HttpClient(options: ClientOptions) : KIDClient {
     private val transport = options.transport
     private val streamTransport = options.streamTransport
     private val readImage = options.readImage
+    private val locale = options.locale
     private val clientTrust: ClientTrust? = options.publishableKey?.let { key ->
         ClientTrust(
             send = { method, path, body, headers ->
@@ -444,7 +447,8 @@ internal class HttpClient(options: ClientOptions) : KIDClient {
     }
 
     override suspend fun challengeSendEmail(challengeId: String, email: String?): SendEmailResult {
-        val response = post("/challenge/send-email", SendEmailRequest(challengeId, email?.ifEmpty { null }))
+        val request = SendEmailRequest(challengeId, email?.ifEmpty { null }, locale()?.ifEmpty { null })
+        val response = post("/challenge/send-email", request)
         if (response.ok) return SendEmailResult(ok = true)
         return SendEmailResult(
             ok = false,
