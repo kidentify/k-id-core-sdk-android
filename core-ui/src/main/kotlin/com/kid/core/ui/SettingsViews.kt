@@ -11,6 +11,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -22,6 +23,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.kid.core.KIDChallengeKind
+import com.kid.core.KIDError
 import com.kid.core.KIDErrorCode
 import com.kid.core.KIDResult
 import com.kid.core.ManagedBy
@@ -46,49 +48,67 @@ internal fun verifyAgeStep(res: KIDResult, sentEmail: Boolean): Pair<VerifyAgeSt
     return VerifyAgeStep.VERIFY to code
 }
 
-/** The grownup form after its own ask: a failure stages the asked permissions again, with the error. */
-internal fun grownupAskReset(res: KIDResult, asked: List<PermissionName>): Pair<List<PermissionName>, KIDErrorCode?> =
-    if (res.ok) emptyList<PermissionName>() to null else asked to (res.error?.code ?: KIDErrorCode.UNAVAILABLE)
-
-/** The grownup form's generic error: its own failed ask, including one from before a remount. A settled one is [grownupDeclined]. */
-internal fun grownupFailed(askFailed: Boolean, challenge: SettingsChallengeState, enabled: Set<PermissionName>): Boolean =
-    askFailed || (
-        challenge.status == SettingsChallengeStatus.ERROR &&
-            challenge.challengeKind == KIDChallengeKind.PARENTAL_CONSENT &&
-            challenge.permissions.any { it !in enabled }
-        )
-
-internal fun grownupFailedAsk(failed: List<PermissionName>, enabled: Set<PermissionName>): List<PermissionName> =
-    if (failed.all { it in enabled }) emptyList() else failed
+/**
+ * Whether the grownup ask button takes a press: never while an ask from it is still sending, and while a request waits,
+ * only to retry its failed email.
+ */
+internal fun grownupAskEnabled(inFlight: Boolean, retryEmail: Boolean, asking: Boolean, emailInvalid: Boolean): Boolean =
+    !asking && (!inFlight || retryEmail) && !emailInvalid
 
 private fun SettingsChallengeState.settledFailure(kind: KIDChallengeKind): Boolean =
     status == SettingsChallengeStatus.FAIL && challengeKind == kind
-
-internal fun grownupDeclined(askFailed: Boolean, challenge: SettingsChallengeState, enabled: Set<PermissionName>): Boolean =
-    !askFailed &&
-        (challenge.settledFailure(KIDChallengeKind.PARENTAL_CONSENT) ||
-            (challenge.status == SettingsChallengeStatus.FAIL && challenge.challengeKind == null)) &&
-        challenge.permissions.any { it !in enabled }
 
 internal fun ageCheckFailed(challenge: SettingsChallengeState, permission: PermissionName, failedCode: KIDErrorCode?): Boolean =
     failedCode == null && challenge.settledFailure(KIDChallengeKind.AGE_ASSURANCE) && permission in challenge.permissions
 
 /**
- * The grownup form's staged set after a challenge change: a failed parental-consent ask is staged again. It never touches
- * the form's own failure flag, because this runs on a composition snapshot that can be older than the ask's result.
+ * Whether the ask on screen is a grownup ask rather than a Verify age row's own age check: by its kind, or before the kind
+ * is known, by its permissions, which a grownup ask only has guardian-managed.
+ */
+internal fun isGrownupAsk(challenge: SettingsChallengeState, permissions: List<Permission>): Boolean {
+    challenge.challengeKind?.let { return it == KIDChallengeKind.PARENTAL_CONSENT }
+    return challenge.permissions.isNotEmpty() &&
+        challenge.permissions.all { name -> permissions.any { it.permissionName == name && it.managedBy == ManagedBy.GUARDIAN } }
+}
+
+internal fun enabledNames(permissions: List<Permission>): Set<PermissionName> =
+    permissions.filter { it.enabled }.map { it.permissionName }.toSet()
+
+internal enum class GrownupFailure { OWN_ASK, DECLINED }
+
+/**
+ * The grownup form's failure, from controller state alone, while any permission it asked for is still off: a settled
+ * ask, or one still waiting whose email failed ([askError]). A failed ask whose kind is still unknown is shown as the
+ * grownup's. A result that returns late never lands here.
+ */
+internal fun grownupFailure(challenge: SettingsChallengeState, askError: KIDError?, permissions: List<Permission>): GrownupFailure? {
+    val grownup = isGrownupAsk(challenge, permissions) ||
+        (challenge.challengeKind == null && challenge.status == SettingsChallengeStatus.FAIL)
+    val failed = challenge.status == SettingsChallengeStatus.ERROR || challenge.status == SettingsChallengeStatus.FAIL || askError != null
+    val on = enabledNames(permissions)
+    if (!grownup || !failed || challenge.permissions.all { it in on }) return null
+    return if (challenge.status == SettingsChallengeStatus.FAIL) GrownupFailure.DECLINED else GrownupFailure.OWN_ASK
+}
+
+/**
+ * The grownup form's staged set after a challenge change: a failed ask's permissions still off are staged again for a
+ * retry (a grownup ask whose own request failed, or one the challenge settled as fail; not a resumed ask that failed
+ * before its kind was known), and a staged permission that turned on is unstaged.
  */
 internal fun grownupRestage(
     challenge: SettingsChallengeState,
     staged: List<PermissionName>,
-    enabled: Set<PermissionName>,
-): List<PermissionName> =
-    if ((challenge.status == SettingsChallengeStatus.ERROR || challenge.status == SettingsChallengeStatus.FAIL) &&
-        challenge.challengeKind == KIDChallengeKind.PARENTAL_CONSENT && staged.isEmpty()
-    ) {
-        challenge.permissions.filter { it !in enabled }
+    permissions: List<Permission>,
+): List<PermissionName> {
+    val on = enabledNames(permissions)
+    val again = (challenge.status == SettingsChallengeStatus.ERROR && isGrownupAsk(challenge, permissions)) ||
+        challenge.settledFailure(KIDChallengeKind.PARENTAL_CONSENT)
+    return if (again && staged.isEmpty()) {
+        challenge.permissions.filter { it !in on }
     } else {
-        grownupUnstage(staged, enabled)
+        grownupUnstage(staged, on)
     }
+}
 
 internal fun grownupUnstage(staged: List<PermissionName>, enabled: Set<PermissionName>): List<PermissionName> =
     staged.filter { it !in enabled }
@@ -239,7 +259,8 @@ private fun GuardianRow(permission: Permission, added: Boolean, disabled: Boolea
 public fun KIDPermissionSettings(modifier: Modifier = Modifier) {
     val core = requireCore()
     val settings = requireSettings()
-    settings.state.collectAsState().value
+    val settingsState = settings.state.collectAsState().value
+    val askEmailed = settingsState.askEmailed
     val s = settings.permissionSettings
     val strings = core.strings
     val t = strings.settings
@@ -247,24 +268,21 @@ public fun KIDPermissionSettings(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     var staged by remember { mutableStateOf(listOf<PermissionName>()) }
     var approverEmail by remember { mutableStateOf("") }
-    var failedCode by remember { mutableStateOf<KIDErrorCode?>(null) }
-    // The ask this form sent itself, so a Verify age row's request never shows here.
+    var codeEmail by remember { mutableStateOf("") }
+    // The ask this form is sending, so its button shows it and takes no second press.
     var asking by remember { mutableStateOf(false) }
-    var failedAsk by remember { mutableStateOf(listOf<PermissionName>()) }
-    val enabled = s.permissions.filter { it.enabled }.map { it.permissionName }.toSet()
-    val askFailed = grownupFailedAsk(failedAsk, enabled).isNotEmpty()
     val inFlight = s.challenge.status == SettingsChallengeStatus.SENDING || s.challenge.status == SettingsChallengeStatus.PENDING
     val needsEmail = !s.hasApproverEmail && !inFlight
     val waiting = s.challenge.status == SettingsChallengeStatus.PENDING && s.challenge.challengeKind != KIDChallengeKind.AGE_ASSURANCE
-    val grownupFailed = grownupFailed(askFailed, s.challenge, enabled)
-    val grownupDeclined = grownupDeclined(askFailed, s.challenge, enabled)
+    // The ask's failure, like the rest of it, is the controller's (askError): a result that returns late never lands here.
+    val askError = settingsState.askError
+    val failure = grownupFailure(s.challenge, askError, s.permissions)
+    // A request whose email to the linked grownup failed keeps its code; the button retries that email.
+    val retryEmail = waiting && s.challenge.parentCode != null && s.hasApproverEmail && !askEmailed
+    val on = enabledNames(s.permissions)
 
-    LaunchedEffect(s.challenge) { staged = grownupRestage(s.challenge, staged, enabled) }
-    LaunchedEffect(enabled, staged) { staged = grownupUnstage(staged, enabled) }
-    LaunchedEffect(enabled, failedAsk) {
-        failedAsk = grownupFailedAsk(failedAsk, enabled)
-        if (failedAsk.isEmpty()) failedCode = null
-    }
+    LaunchedEffect(s.challenge) { staged = grownupRestage(s.challenge, staged, s.permissions) }
+    LaunchedEffect(on, staged) { staged = grownupUnstage(staged, on) }
 
     if (s.error != null && !s.isLoaded) {
         KIDAlert(a, t.error, modifier)
@@ -297,34 +315,51 @@ public fun KIDPermissionSettings(modifier: Modifier = Modifier) {
                     }
                     val label = when {
                         asking -> t.asking
-                        waiting -> t.waiting
+                        waiting && !retryEmail -> t.waiting
                         else -> t.askGrownup
                     }
-                    KIDButton(label, enabled = !inFlight && !(needsEmail && !isValidEmail(approverEmail)), onClick = {
-                        if (staged.isEmpty()) return@KIDButton
-                        val names = staged
+                    val enabled = grownupAskEnabled(
+                        inFlight, retryEmail, asking,
+                        emailInvalid = needsEmail && approverEmail.isNotEmpty() && !isValidEmail(approverEmail),
+                    )
+                    KIDButton(label, enabled = enabled, onClick = {
+                        val names = if (retryEmail) s.challenge.permissions else staged
+                        if (names.isEmpty() || asking) return@KIDButton
                         staged = emptyList()
-                        // Cleared only here or by grownupFailedAsk: see grownupRestage.
-                        failedAsk = emptyList()
+                        // Set before launching, so a second press before the coroutine runs never sends a second email.
+                        asking = true
                         scope.launch {
-                            asking = true
-                            val res = s.upgrade(names, if (s.hasApproverEmail) null else approverEmail)
+                            s.upgrade(names, if (s.hasApproverEmail || approverEmail.isEmpty()) null else approverEmail)
                             asking = false
-                            val (restaged, failed) = grownupAskReset(res, names)
-                            if (restaged.isNotEmpty()) staged = restaged
-                            failedCode = failed
-                            failedAsk = if (failed != null) names else emptyList()
                         }
                     })
                 }
             }
         }
-        if (grownupDeclined) {
+        val parentCode = s.challenge.parentCode
+        if (waiting && parentCode != null) {
+            // Keyed by request, so a card's or form's own result never lands on a newer request's view.
+            key(s.challenge.challengeId) {
+                ParentCodeCard(parentCode, settings::refreshParentCode)
+                // Once the ask is emailed, from here or anywhere else, the form gives way to the waiting button alone.
+                if (!s.hasApproverEmail && !askEmailed) {
+                    OrDivider()
+                    ChallengeEmailForm(
+                        KIDStrings::askAnAdult,
+                        ElementName.ASK_AN_ADULT,
+                        { codeEmail = it },
+                        { s.upgrade(s.challenge.permissions, codeEmail) },
+                        null,
+                    )
+                }
+            }
+        }
+        if (failure == GrownupFailure.DECLINED) {
             KIDAlert(a, t.grownupDeclined)
-        } else if (grownupFailed) {
+        } else if (failure == GrownupFailure.OWN_ASK) {
             val message = when {
                 s.hasApproverEmail -> t.error
-                failedCode == KIDErrorCode.INVALID_REQUEST -> strings.askAnAdult.invalidEmail
+                askError?.code == KIDErrorCode.INVALID_REQUEST -> strings.askAnAdult.invalidEmail
                 else -> strings.askAnAdult.error
             }
             KIDAlert(a, message)

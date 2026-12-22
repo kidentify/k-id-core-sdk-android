@@ -51,6 +51,8 @@ public data class AgeGateState(
     val claimToken: String? = null,
     val rawChallengeStatus: RawChallengeStatus? = null,
     val expiresAt: Instant? = null,
+    /** Set from the moment a parental consent challenge with a code exists until it is approved or ends. */
+    val parentCode: ParentCode? = null,
     val requirements: Requirements? = null,
     val emailProvided: Boolean = false,
     val error: KIDError? = null,

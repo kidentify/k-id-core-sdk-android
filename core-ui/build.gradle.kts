@@ -46,6 +46,7 @@ dependencies {
     api(libs.compose.foundation)
     implementation(libs.compose.material3)
     implementation(libs.serialization.json)
+    implementation(libs.qrcodegen)
     testImplementation(libs.junit)
     testImplementation(libs.coroutines.test)
 }

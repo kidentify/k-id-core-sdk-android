@@ -27,13 +27,17 @@ public data class VerifyAgeState(
  * Verifies the player on an established session is an adult (the civil age of their jurisdiction).
  *
  * [civilAge] is the civil age the re-read session must prove before the flow passes; [onSession] receives the session
- * re-read once k-ID reports a pass.
+ * re-read once k-ID reports a pass. With [order], the client's session order, that read takes a ticket when sent and
+ * reaches [onSession] only if no newer session read or write has committed meanwhile; otherwise [onDropped] is called,
+ * so the owner repairs it with a fresh read.
  */
 public class VerifyAgeController @KIDInternalApi constructor(
     private val client: KIDClient,
     private val sessionId: String,
     private val civilAge: suspend () -> Int?,
     private val onSession: ((Session) -> Unit)? = null,
+    private val order: SessionOrder? = null,
+    private val onDropped: (() -> Unit)? = null,
     pollIntervalMs: Int? = null,
     private val now: () -> Instant = Instant::now,
     private val setTimer: SetTimer,
@@ -139,9 +143,12 @@ public class VerifyAgeController @KIDInternalApi constructor(
         val verifiedAge: Int?
         val civil: Int?
         try {
+            val ticket = order?.take(sessionId)
             val read = client.sessionGet(sessionId, null)
             if (id != confirmation) return
-            read.session?.let { onSession?.invoke(it) }
+            read.session?.let { session ->
+                if (ticket == null || order?.admit(sessionId, ticket) != false) onSession?.invoke(session) else onDropped?.invoke()
+            }
             verifiedAge = read.session?.ageVerification?.verifiedAge
             civil = civilAge()
             if (id != confirmation) return

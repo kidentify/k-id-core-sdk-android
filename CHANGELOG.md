@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.0
+
+- A grownup who is with the player can approve on their own phone: `KIDAskAnAdult` and `KIDSettings` show a QR code and a code above the email form. Apps with their own screens read `parentCode` and call `refreshParentCode()` from `useKIDAgeGate()` and `useKIDPermissionSettings()`.
+- `upgrade(names)` without an email, when the player has no linked grownup, shows a code instead of failing; calling it again with an email sends the request too.
+- If that email fails, the request stays pending with its code, and asking again with the same permissions retries it.
+- The code card shows the QR code, then the website, then the code in large spaced letters, with "Or" between it and the email card. The visible "Code:" label is gone; screen readers still hear it.
+
 ## 1.0.1
 
 - **Breaking:** `SettingsChallengeStatus` has a new `FAIL` value for a sent request that failed, expired, wasn't approved, or passed with an asked permission still off. `ERROR` now only means the request couldn't be sent.

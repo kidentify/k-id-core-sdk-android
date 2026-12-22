@@ -149,15 +149,27 @@ public class Permission(
 public class Challenge(
     public val challengeId: String,
     public val type: String? = null,
+    /** The code a grownup with the player types to open the challenge on their own phone. */
+    public val oneTimePassword: String? = null,
+    /** When [oneTimePassword] and [url] stop working, as an ISO 8601 date. */
+    public val otpExpiresAt: String? = null,
+    /** The link to show as a QR code, exactly as received. */
+    public val url: String? = null,
 ) {
     override fun equals(other: Any?): Boolean =
         this === other || other is Challenge &&
             challengeId == other.challengeId &&
-            type == other.type
+            type == other.type &&
+            oneTimePassword == other.oneTimePassword &&
+            otpExpiresAt == other.otpExpiresAt &&
+            url == other.url
 
     override fun hashCode(): Int {
         var result = challengeId.hashCode()
         result = 31 * result + (type?.hashCode() ?: 0)
+        result = 31 * result + (oneTimePassword?.hashCode() ?: 0)
+        result = 31 * result + (otpExpiresAt?.hashCode() ?: 0)
+        result = 31 * result + (url?.hashCode() ?: 0)
         return result
     }
 
@@ -266,6 +278,12 @@ internal data class CheckAgeGateRequest(
     val age: Int? = null,
     val platformAgeSignal: PlatformAgeSignal? = null,
 )
+
+@Serializable
+internal data class GenerateOtpRequest(val challengeId: String)
+
+@Serializable
+internal data class GeneratedOtp(val oneTimePassword: String, val otpExpiresAt: String, val url: String)
 
 @Serializable
 internal data class SendEmailRequest(val challengeId: String, val email: String? = null, val locale: String? = null)

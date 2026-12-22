@@ -1,5 +1,6 @@
 package com.kid.core
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -88,6 +89,12 @@ public class AgeGateController @KIDInternalApi constructor(
     private var checkAttempts = 0
     private var warnedLock = false
     private var etag: String? = null
+    private val order: SessionOrder = sessions?.order ?: SessionOrder()
+
+    // One code request per challenge: a second refresh while it runs gets its result, so an older code never returns.
+    private var refreshing: Pair<String, CompletableDeferred<KIDResult>>? = null
+    private var repairing = false
+    private var repairAgain = false
     private var backoff = interval
     private var timer: Any? = null
     private var verifyAge: Pair<String, VerifyAgeController>? = null
@@ -158,7 +165,10 @@ public class AgeGateController @KIDInternalApi constructor(
 
     private fun commit(patch: (AgeGateState) -> AgeGateState = { it }) {
         val prev = current.session
-        val next = patch(current)
+        val patched = patch(current)
+        // The code stays until the grownup answers, since they may still scan it after the email goes out.
+        val keepsCode = patched.status == KIDStatus.RUNNING || patched.status == KIDStatus.PENDING
+        val next = if (keepsCode) patched else patched.copy(parentCode = null)
         mutableState.value = next.copy(step = computeStep(next))
         syncVerifyAge()
         current.session?.takeIf { it != prev }?.let { sessions?.publish(it) }
@@ -189,6 +199,9 @@ public class AgeGateController @KIDInternalApi constructor(
                 etag = null
                 commit { it.copy(session = session) }
             },
+            order = order,
+            // A dropped confirming read is repaired here, so the session it may have missed still reaches the gate.
+            onDropped = { repair(sessionId) },
             pollIntervalMs = interval,
             now = now,
             setTimer = setTimer,
@@ -245,8 +258,12 @@ public class AgeGateController @KIDInternalApi constructor(
         scheduleWithinDeadline(if (stream.start(challengeId)) null else delay)
     }
 
+    // A grownup with the player can approve by QR code or code before any email is sent.
+    private val watching: Boolean
+        get() = current.status == KIDStatus.PENDING || (current.status == KIDStatus.RUNNING && current.parentCode != null)
+
     private fun rearm() {
-        if (polling || timer != null || stream.active || current.challengeId == null || current.status != KIDStatus.PENDING) return
+        if (polling || timer != null || stream.active || current.challengeId == null || !watching) return
         backoff = interval
         watch(0)
     }
@@ -346,10 +363,13 @@ public class AgeGateController @KIDInternalApi constructor(
                 return
             }
             "PASS" -> {
+                // The check mints this session, so no other request for it can be in flight: its ticket is taken as its
+                // id first arrives, and an older copy still never replaces a newer one in the store.
+                val minted = res.session?.let { admitRead(it.sessionId, order.take(it.sessionId), SessionRead(it, null, false)) }
                 commit {
                     it.copy(
                         status = KIDStatus.PASS,
-                        session = res.session,
+                        session = minted,
                         sessionId = res.session?.sessionId,
                         challengeId = null,
                         claimToken = res.claimToken,
@@ -368,8 +388,10 @@ public class AgeGateController @KIDInternalApi constructor(
                     challengeKind = kind,
                     rawChallengeStatus = RawChallengeStatus.PENDING,
                     claimToken = res.claimToken,
+                    parentCode = if (kind == KIDChallengeKind.PARENTAL_CONSENT) ParentCode.of(challenge) else null,
                 )
             }
+            if (current.parentCode != null) watch(interval)
             return
         }
         fail(KIDStatus.ERROR, challenge?.type?.let { "unsupported challenge type $it" } ?: "challenge without an id")
@@ -408,6 +430,9 @@ public class AgeGateController @KIDInternalApi constructor(
         }
         val res = client.challengeSendEmail(challengeId, email)
         if (res.ok) {
+            // A grownup may have answered by code, or the challenge ended, while the email was in flight; that stands.
+            val live = current.status == KIDStatus.RUNNING || current.status == KIDStatus.PENDING
+            if (current.challengeId != challengeId || !live) return KIDResult(ok = true)
             backoff = interval
             commit { it.copy(status = KIDStatus.PENDING, rawChallengeStatus = RawChallengeStatus.PENDING) }
             watch(interval)
@@ -416,6 +441,37 @@ public class AgeGateController @KIDInternalApi constructor(
         val error = res.error ?: toKIDError(null)
         log(LogLevel.ERROR, "could not send the challenge email $error")
         return KIDResult(ok = false, error = error)
+    }
+
+    /** Replaces an expired parent code with a new one for the same challenge. Valid only while `parentCode` is set. */
+    public suspend fun refreshParentCode(): KIDResult {
+        val challengeId = current.challengeId
+        if (challengeId == null || current.parentCode == null) return KIDResult(ok = false, error = localKIDError())
+        refreshing?.takeIf { it.first == challengeId }?.let { return it.second.await() }
+        val running = CompletableDeferred<KIDResult>()
+        refreshing = challengeId to running
+        val result = try {
+            requestParentCode(challengeId)
+        } finally {
+            if (refreshing?.second === running) refreshing = null
+        }
+        running.complete(result)
+        return result
+    }
+
+    private suspend fun requestParentCode(challengeId: String): KIDResult {
+        val res = client.challengeGenerateOtp(challengeId)
+        val otp = res.otp ?: run {
+            val error = res.error ?: toKIDError(null)
+            log(LogLevel.ERROR, "could not get a new parent code $error")
+            return KIDResult(ok = false, error = error)
+        }
+        val parentCode = ParentCode.of(otp)
+        val live = current.status == KIDStatus.RUNNING || current.status == KIDStatus.PENDING
+        if (parentCode != null && current.challengeId == challengeId && live) {
+            commit { it.copy(parentCode = parentCode) }
+        }
+        return KIDResult(ok = true)
     }
 
     private fun firePoll() {
@@ -431,6 +487,9 @@ public class AgeGateController @KIDInternalApi constructor(
         val challengeId = current.challengeId ?: return
         try {
             val status = client.challengeGetStatus(challengeId)
+            // Another poll or the stream may have settled the challenge, or a new one began, while this read was out.
+            val live = current.status == KIDStatus.RUNNING || current.status == KIDStatus.PENDING
+            if (current.challengeId != challengeId || !live) return
             backoff = interval
             if (handleStatus(status)) scheduleWithinDeadline(if (stream.active) null else interval)
         } catch (error: Exception) {
@@ -450,9 +509,9 @@ public class AgeGateController @KIDInternalApi constructor(
             val sessionId = status.sessionId ?: current.sessionId
             var session = current.session
             if (sessionId != null) {
+                val ticket = order.take(sessionId)
                 val read = client.sessionGet(sessionId, null)
-                etag = read.etag
-                session = read.session ?: session
+                session = admitRead(sessionId, ticket, read) ?: session
             }
             stopTimer()
             stream.stop()
@@ -493,9 +552,9 @@ public class AgeGateController @KIDInternalApi constructor(
 
     private suspend fun resumeSession(sessionId: String) {
         try {
+            val ticket = order.take(sessionId)
             val read = client.sessionGet(sessionId, null)
-            etag = read.etag
-            val session = read.session
+            val session = admitRead(sessionId, ticket, read)
             if (session != null) {
                 commit { it.copy(status = KIDStatus.PASS, rawChallengeStatus = RawChallengeStatus.PASS, session = session, sessionId = sessionId) }
                 fetchSessionRequirements(session)
@@ -572,15 +631,68 @@ public class AgeGateController @KIDInternalApi constructor(
     @KIDInternalApi
     public suspend fun refreshSession() {
         val sessionId = current.sessionId ?: return
+        readSession(sessionId)
+    }
+
+    /**
+     * A session read in the client's order: a response older than a commit already made gives way to the newest copy
+     * there is (the session store's, else the gate's own), so the gate never publishes an older session over it. A
+     * dropped read may still have seen a later server change, so one repair read follows. The etag moves only with a
+     * commit.
+     */
+    private fun admitRead(sessionId: String, ticket: Int, read: SessionRead): Session? {
+        val session = read.session ?: return null
+        if (order.admit(sessionId, ticket)) {
+            etag = read.etag
+            return session
+        }
+        // Spawned, so it runs after the caller has committed and the repaired session lands on the gate's session.
+        repair(sessionId)
+        return sessions?.current(sessionId) ?: current.session?.takeIf { current.sessionId == sessionId }
+    }
+
+    // One repair read in flight, and at most one more pass when another response is dropped meanwhile.
+    private fun repair(sessionId: String) {
+        if (repairing) {
+            repairAgain = true
+            return
+        }
+        repairing = true
+        tasks.spawn {
+            try {
+                do {
+                    repairAgain = false
+                    try {
+                        readSession(sessionId)
+                    } catch (error: Exception) {
+                        rethrowCancellation(error)
+                        log(LogLevel.ERROR, "could not re-read the session $error")
+                    }
+                } while (repairAgain)
+            } finally {
+                repairing = false
+            }
+        }
+    }
+
+    // In the client's session order: a response older than one already committed is dropped and repaired, since it may
+    // hold a change the newer read missed. The etag moves only with a commit.
+    private suspend fun readSession(sessionId: String) {
+        val ticket = order.take(sessionId)
         val read = try {
             client.sessionGet(sessionId, etag)
         } catch (error: Exception) {
             rethrowCancellation(error)
             throw toKIDError(error)
         }
-        if (read.notModified) return
+        val session = read.session
+        if (read.notModified || session == null) return
+        if (!order.admit(sessionId, ticket)) {
+            repair(sessionId)
+            return
+        }
         etag = read.etag
-        read.session?.let { session -> commit { it.copy(session = session) } }
+        if (current.sessionId == sessionId) commit { it.copy(session = session) }
     }
 
     @KIDInternalApi

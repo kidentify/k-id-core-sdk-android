@@ -48,6 +48,10 @@ public data class SessionVerifyAgeResult(val status: VerifySessionAgeStatus, val
 @KIDInternalApi
 public data class SendEmailResult(val ok: Boolean, val error: KIDError? = null)
 
+/** A challenge's new code, its expiry and its link, or why it could not be had. */
+@KIDInternalApi
+public data class GenerateOtpResult(val otp: Challenge? = null, val error: KIDError? = null)
+
 @KIDInternalApi
 public interface KIDClient {
     public suspend fun ageGateCheck(age: AgeSignal?, platformAgeSignal: PlatformAgeSignal?, jurisdiction: String?): AgeResult
@@ -69,6 +73,9 @@ public interface KIDClient {
     public suspend fun challengeStream(challengeId: String, onStatus: suspend (ChallengeStatus) -> Unit): ChallengeStreamEnd
 
     public suspend fun challengeSendEmail(challengeId: String, email: String?): SendEmailResult
+
+    /** Gives a parental consent or session upgrade challenge a new code and link, once its code has expired. */
+    public suspend fun challengeGenerateOtp(challengeId: String): GenerateOtpResult
 
     public suspend fun challengeInviteParent(sessionId: String, parentEmail: String, playerName: String?): InviteParentResult
 
@@ -455,6 +462,17 @@ internal class HttpClient(options: ClientOptions) : KIDClient {
             error = kidError(response, MessageKeys(KIDErrorMessage.CHALLENGE_NOT_FOUND, KIDErrorMessage.CHALLENGE_RESOLVED)),
         )
     }
+
+    override suspend fun challengeGenerateOtp(challengeId: String): GenerateOtpResult =
+        try {
+            val otp: GeneratedOtp = decoded(
+                post("/challenge/generate-otp", GenerateOtpRequest(challengeId)),
+                MessageKeys(notFound = KIDErrorMessage.CHALLENGE_NOT_FOUND),
+            )
+            GenerateOtpResult(otp = Challenge(challengeId, oneTimePassword = otp.oneTimePassword, otpExpiresAt = otp.otpExpiresAt, url = otp.url))
+        } catch (e: Exception) {
+            GenerateOtpResult(error = toKIDError(e))
+        }
 
     override suspend fun challengeInviteParent(sessionId: String, parentEmail: String, playerName: String?): InviteParentResult =
         decoded(

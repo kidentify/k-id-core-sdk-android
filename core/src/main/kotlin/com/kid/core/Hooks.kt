@@ -11,9 +11,18 @@ public class UseKIDAgeGate internal constructor(
     /** Why the gate ended in [KIDStatus.ERROR]: a k-ID API error as is, and any other failure as unavailable. */
     public val error: KIDError?,
     public val requirements: Requirements?,
+    /**
+     * What a grownup with the player needs to approve on their own phone: set from the moment the challenge exists until
+     * it is approved or ends; null after a resume.
+     */
+    public val parentCode: ParentCode?,
     private val submitAction: suspend () -> KIDResult,
+    private val refreshParentCodeAction: suspend () -> KIDResult,
 ) {
     public suspend fun submit(): KIDResult = submitAction()
+
+    /** Replaces an expired [parentCode] with a new one for the same challenge. Valid only while [parentCode] is set. */
+    public suspend fun refreshParentCode(): KIDResult = refreshParentCodeAction()
 }
 
 /** The established session and its permissions; `refresh` is a cheap re-read. */
@@ -89,17 +98,24 @@ public class UseKIDPermissionSettings internal constructor(
     public val challenge: SettingsChallengeState,
     private val changeAction: suspend (PermissionName, Boolean) -> KIDResult,
     private val upgradeAction: suspend (List<PermissionName>, String?) -> KIDResult,
+    private val refreshParentCodeAction: suspend () -> KIDResult,
     private val refreshAction: suspend () -> Unit,
 ) {
     public suspend fun change(name: PermissionName, enabled: Boolean): KIDResult = changeAction(name, enabled)
 
     /**
-     * Asks the grownup to approve all of [names] in one email. Pass [approverEmail] when [hasApproverEmail] is false.
+     * Asks the grownup to approve all of [names] in one request. When [hasApproverEmail] is false, calling it without an
+     * email shows a code (`challenge.parentCode`); calling it again with an email sends the request too. If the email
+     * fails for a request with a code, this returns the error and the request stays pending with its code; call it again
+     * with the same permissions to retry the email.
      *
      * A permission with a `verifiedAgeThreshold` needs the player's own age check instead: without an email this returns
      * [KIDErrorCode.INVALID_REQUEST] when that check is needed; call it again with the player's own email.
      */
     public suspend fun upgrade(names: List<PermissionName>, approverEmail: String? = null): KIDResult = upgradeAction(names, approverEmail)
+
+    /** Replaces an expired `challenge.parentCode` with a new one for the same request. Valid only while it is set. */
+    public suspend fun refreshParentCode(): KIDResult = refreshParentCodeAction()
 
     public suspend fun refresh(): Unit = refreshAction()
 }
@@ -114,7 +130,9 @@ public val AgeGateController.ageGate: UseKIDAgeGate
             sessionId = state.sessionId,
             error = state.error,
             requirements = state.requirements,
+            parentCode = state.parentCode,
             submitAction = ::submit,
+            refreshParentCodeAction = ::refreshParentCode,
         )
     }
 
@@ -167,6 +185,7 @@ public val SettingsController.permissionSettings: UseKIDPermissionSettings
             challenge = state.challenge,
             changeAction = ::change,
             upgradeAction = ::upgrade,
+            refreshParentCodeAction = ::refreshParentCode,
             refreshAction = ::refresh,
         )
     }

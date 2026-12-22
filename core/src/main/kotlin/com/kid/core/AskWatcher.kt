@@ -1,18 +1,27 @@
 package com.kid.core
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import java.time.Instant
 
 private const val MIN_POLL_INTERVAL_MS = 30_000
 private const val MAX_POLL_BACKOFF_MS = 300_000
 
-/** A grownup ask that was emailed and is waiting on an answer; [Status.FAIL] once it failed or expired. */
+/**
+ * A grownup ask waiting on an answer, emailed or shown as a code; [Status.FAIL] once it failed, expired, or passed with
+ * asked permissions still off.
+ */
 @KIDInternalApi
 public data class PendingAsk(
     val status: Status,
     val challengeId: String,
     val permissions: List<PermissionName>,
     val challengeKind: KIDChallengeKind? = null,
+    val parentCode: ParentCode? = null,
+    /** False while the ask is shown only as a code, so an email can still be sent for it. */
+    val emailed: Boolean = true,
+    /** Why the last email for this ask failed, while it still waits; null once one is sent or none failed. */
+    val sendError: KIDError? = null,
 ) {
     public enum class Status { PENDING, FAIL }
 }
@@ -64,6 +73,8 @@ public class AskWatcher(
     private val streams = mutableMapOf<String, ChallengeWatch>()
     private val streamed = mutableMapOf<String, String>()
     private val fallbackDelays = mutableMapOf<String, Int>()
+    private val generations = mutableMapOf<String, Int>()
+    private val refreshing = mutableMapOf<String, CompletableDeferred<KIDResult>>()
 
     public fun get(sessionId: String): PendingAsk? = asks[sessionId]
 
@@ -93,8 +104,10 @@ public class AskWatcher(
         permissions: List<PermissionName>,
         delay: Int? = null,
         challengeKind: KIDChallengeKind? = null,
+        parentCode: ParentCode? = null,
+        emailed: Boolean = true,
     ) {
-        asks[sessionId] = PendingAsk(PendingAsk.Status.PENDING, challengeId, permissions, challengeKind)
+        asks[sessionId] = PendingAsk(PendingAsk.Status.PENDING, challengeId, permissions, challengeKind, parentCode, emailed)
         pollingFor(sessionId).let {
             it.backoff = interval
             it.granted = false
@@ -102,6 +115,69 @@ public class AskWatcher(
         }
         emit()
         watchAsk(sessionId, delay ?: interval)
+    }
+
+    /** Records that the session's ask was emailed, if it is still [challengeId] and pending; returns whether it was. */
+    public fun markEmailed(sessionId: String, challengeId: String): Boolean {
+        val ask = asks[sessionId]?.takeIf { it.challengeId == challengeId && it.status == PendingAsk.Status.PENDING }
+            ?: return false
+        asks[sessionId] = ask.copy(emailed = true, sendError = null)
+        emit()
+        return true
+    }
+
+    /**
+     * Starts a new ask on the session and returns its generation: from then on, only the newest one owns the session's
+     * ask, and an older call may return its result but changes nothing.
+     */
+    public fun begin(sessionId: String): Int {
+        val generation = (generations[sessionId] ?: 0) + 1
+        generations[sessionId] = generation
+        emit()
+        return generation
+    }
+
+    /** Whether [generation] is still the session's newest ask. */
+    public fun owns(sessionId: String, generation: Int): Boolean = generations[sessionId] == generation
+
+    /**
+     * Gets a new parent code for the session's ask, if it is still [challengeId]. One request runs per challenge: a
+     * second call while it runs gets the same result, so an older response can never replace a newer code.
+     */
+    public suspend fun refreshParentCode(sessionId: String, challengeId: String): KIDResult {
+        refreshing[challengeId]?.let { return it.await() }
+        val running = CompletableDeferred<KIDResult>()
+        refreshing[challengeId] = running
+        val result = try {
+            requestParentCode(sessionId, challengeId)
+        } finally {
+            refreshing.remove(challengeId)
+        }
+        running.complete(result)
+        return result
+    }
+
+    private suspend fun requestParentCode(sessionId: String, challengeId: String): KIDResult {
+        val res = client.challengeGenerateOtp(challengeId)
+        val otp = res.otp ?: run {
+            val error = res.error ?: toKIDError(null)
+            log(LogLevel.ERROR, "could not get a new parent code $error")
+            return KIDResult(ok = false, error = error)
+        }
+        val parentCode = ParentCode.of(otp)
+        val ask = asks[sessionId]?.takeIf { it.challengeId == challengeId }
+        if (parentCode != null && ask != null) {
+            asks[sessionId] = ask.copy(parentCode = parentCode)
+            emit()
+        }
+        return KIDResult(ok = true)
+    }
+
+    /** Records why an email for the session's ask failed, or null once one is sent, if it is still [challengeId]. */
+    public fun setSendError(sessionId: String, challengeId: String, error: KIDError?) {
+        val ask = asks[sessionId]?.takeIf { it.challengeId == challengeId } ?: return
+        asks[sessionId] = ask.copy(sendError = error)
+        emit()
     }
 
     public fun clear(sessionId: String) {
@@ -189,9 +265,19 @@ public class AskWatcher(
         val attached = rereads[sessionId]
         if (attached != null) return attached.second()
         return try {
-            val session = client.sessionGet(sessionId, null).session ?: return SessionReread.Gone
-            sessions?.publish(session)
-            SessionReread.Read(session)
+            // In the store's order: a response older than one already committed is dropped, then read once more,
+            // since the dropped one may hold the grant the newer read missed. A read dropped both times answers with
+            // the committed session, which a request sent after it brought in; never with the dropped read.
+            repeat(2) {
+                val ticket = sessions?.order?.take(sessionId) ?: 0
+                val session = client.sessionGet(sessionId, null).session ?: return SessionReread.Gone
+                if (sessions == null) return SessionReread.Read(session)
+                if (sessions.order.admit(sessionId, ticket)) {
+                    sessions.publish(session)
+                    return SessionReread.Read(session)
+                }
+            }
+            sessions?.current(sessionId)?.let(SessionReread::Read)
         } catch (error: Exception) {
             rethrowCancellation(error)
             log(LogLevel.ERROR, "could not load the session $error")

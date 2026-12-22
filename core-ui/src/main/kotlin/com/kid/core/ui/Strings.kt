@@ -31,6 +31,7 @@ public data class KIDStrings(
         val submit: String,
     )
 
+    /** The parent-code fields apply to [askAnAdult] only; [verifyAge] leaves them empty. */
     @Serializable
     public data class AskAnAdult(
         val title: String,
@@ -40,6 +41,17 @@ public data class KIDStrings(
         val submitting: String,
         val error: String,
         val invalidEmail: String,
+        val codeTitle: String = "",
+        val codeDescription: String = "",
+        /** `{website}` is where the grownup types the code. */
+        val codeWebsite: String = "",
+        val codeLabel: String = "",
+        val qrCodeScreenReaderLabel: String = "",
+        val codeExpiredDescription: String = "",
+        val refreshCode: String = "",
+        val refreshingCode: String = "",
+        val refreshCodeError: String = "",
+        val or: String = "",
     )
 
     @Serializable
@@ -101,6 +113,16 @@ public data class KIDLocalization(
         val submitting: String? = null,
         val error: String? = null,
         val invalidEmail: String? = null,
+        val codeTitle: String? = null,
+        val codeDescription: String? = null,
+        val codeWebsite: String? = null,
+        val codeLabel: String? = null,
+        val qrCodeScreenReaderLabel: String? = null,
+        val codeExpiredDescription: String? = null,
+        val refreshCode: String? = null,
+        val refreshingCode: String? = null,
+        val refreshCodeError: String? = null,
+        val or: String? = null,
     )
 
     @Serializable
@@ -157,6 +179,16 @@ private fun KIDStrings.AskAnAdult.merge(o: KIDLocalization.AskAnAdult?): KIDStri
     submitting = o.submitting ?: submitting,
     error = o.error ?: error,
     invalidEmail = o.invalidEmail ?: invalidEmail,
+    codeTitle = o.codeTitle ?: codeTitle,
+    codeDescription = o.codeDescription ?: codeDescription,
+    codeWebsite = o.codeWebsite ?: codeWebsite,
+    codeLabel = o.codeLabel ?: codeLabel,
+    qrCodeScreenReaderLabel = o.qrCodeScreenReaderLabel ?: qrCodeScreenReaderLabel,
+    codeExpiredDescription = o.codeExpiredDescription ?: codeExpiredDescription,
+    refreshCode = o.refreshCode ?: refreshCode,
+    refreshingCode = o.refreshingCode ?: refreshingCode,
+    refreshCodeError = o.refreshCodeError ?: refreshCodeError,
+    or = o.or ?: or,
 )
 
 internal fun mergeStrings(overrides: KIDLocalization?): KIDStrings {

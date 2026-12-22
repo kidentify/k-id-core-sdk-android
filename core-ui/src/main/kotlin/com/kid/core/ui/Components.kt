@@ -299,8 +299,19 @@ internal fun ChallengeEmailForm(
 private fun GateEmailForm(step: AgeGateStep, strings: (KIDStrings) -> KIDStrings.AskAnAdult, element: ElementName, onSent: ((String) -> Unit)?, modifier: Modifier) {
     val flow = requireAgeGate()
     val state by flow.state.collectAsState()
-    if (state.step == step && !state.emailProvided) {
-        ChallengeEmailForm(strings, element, flow::setEmail, flow::submit, onSent, modifier)
+    val showsForm = state.step == step && !state.emailProvided
+    // The code shows from the moment the challenge exists until the grownup answers, even after the email is sent.
+    val parentCode = state.parentCode.takeIf { step == AgeGateStep.PARENTAL_CONSENT }
+    if (parentCode == null) {
+        if (showsForm) ChallengeEmailForm(strings, element, flow::setEmail, flow::submit, onSent, modifier)
+    } else {
+        Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            ParentCodeCard(parentCode, flow::refreshParentCode)
+            if (showsForm) {
+                OrDivider()
+                ChallengeEmailForm(strings, element, flow::setEmail, flow::submit, onSent)
+            }
+        }
     }
 }
 
@@ -338,7 +349,10 @@ public fun KIDAgeGate(
             KIDAskAnAdult()
             KIDVerifyAge()
         }
-        KIDStatus.PENDING -> pending?.invoke()
+        KIDStatus.PENDING -> Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            KIDAskAnAdult()
+            pending?.invoke()
+        }
         KIDStatus.PASS -> pass?.invoke()
         KIDStatus.PROHIBITED -> prohibited?.invoke()
         KIDStatus.FAIL -> fail?.invoke()
